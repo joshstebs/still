@@ -22,6 +22,37 @@ try{
  assert.equal((await handleWorkspace(request('PUT',{state:{...state,tasks:[{...state.tasks[0],repeat:'yearly'}]},revision:2}),db,user)).status,400);
  assert.equal((await handleWorkspace(request('PUT',{state,revision:-1}),db,user)).status,400);
  assert.equal((await handleWorkspace(request('PUT',{state:{...state,draft:'x'.repeat(4000001)},revision:2}),db,user)).status,413);
+ const rawRequest = (body, contentType = 'application/json') => new Request('https://still.test/api/workspace', {
+  method: 'PUT', headers: {'content-type': contentType, origin: 'https://still.test'}, body, duplex: 'half',
+ });
+ for (const body of ['null', '[]', 'true', '{']) {
+  assert.equal((await handleWorkspace(rawRequest(body), db, user)).status, 400);
+ }
+ assert.equal((await handleWorkspace(rawRequest('{}', 'application/json-extra'), db, user)).status, 415);
+ assert.equal((await handleWorkspace(rawRequest(Uint8Array.of(0xff)), db, user)).status, 400);
+ let cancelled = false;
+ const stream = new ReadableStream({
+  start(controller) {
+   controller.enqueue(new Uint8Array(2_000_000));
+   controller.enqueue(new Uint8Array(2_000_001));
+  },
+  cancel() { cancelled = true; },
+ });
+ assert.equal((await handleWorkspace(rawRequest(stream), db, user)).status, 413);
+ assert.equal(cancelled, true);
+ const bytes = new TextEncoder().encode(JSON.stringify({state: {...state, draft: 'Café'}, revision: 2}));
+ const split = bytes.indexOf(0xc3) + 1;
+ const unicode = new ReadableStream({
+  start(controller) {
+   controller.enqueue(bytes.subarray(0, split));
+   controller.enqueue(bytes.subarray(split));
+   controller.close();
+  },
+ });
+ assert.equal((await handleWorkspace(rawRequest(unicode, 'Application/JSON; charset=utf-8'), db, user)).status, 200);
+ const final = await (await handleWorkspace(request('GET'), db, user)).json();
+ assert.equal(final.state.draft, 'Café');
+ assert.equal(final.revision, 3);
  assert.equal((await handleWorkspace(request('GET'),null,user)).status,503);
  console.log('PASS: real D1 create/read, user isolation, no anonymous access, cross-origin write rejection, atomic revision checks, simultaneous-device conflicts, invalid data rejection, payload limit, no-cache responses, unavailable storage.');
 }finally{await mf.dispose()}
